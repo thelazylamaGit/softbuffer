@@ -1,11 +1,13 @@
 //! A software raytracer based on [Ray Tracing in One Weekend].
 //!
+//! Left-click to look around. Press Escape to release the cursor, then Escape again to quit.
+//!
 //! Note that this is quite slow, you probably don't want to do realtime CPU raytracing in practice.
 //!
 //! [Ray Tracing in One Weekend]: https://raytracing.github.io/books/RayTracingInOneWeekend.html
 use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
-use winit::event::{DeviceEvent, ElementState, KeyEvent, WindowEvent};
+use winit::event::{DeviceEvent, ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::EventLoop;
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::CursorGrabMode;
@@ -29,8 +31,8 @@ fn main() {
     let context = Context::new(event_loop.owned_display_handle()).unwrap();
 
     let app = util::WinitAppBuilder::with_init(
-        |elwt| util::make_window(elwt, |w| w),
-        move |_elwt, window| {
+        |elwt| (util::make_window(elwt, |w| w), false),
+        move |_elwt, (window, _)| {
             let mut surface = Surface::new(&context, window.clone()).unwrap();
             surface
                 .resize(
@@ -42,7 +44,7 @@ fn main() {
             (surface, game)
         },
     )
-    .with_event_handler(|window, surface, window_id, event, elwt| {
+    .with_event_handler(|(window, captured), surface, window_id, event, elwt| {
         if window_id != window.id() {
             return;
         }
@@ -73,16 +75,42 @@ fn main() {
                 buffer.present().unwrap();
                 window.request_redraw();
             }
-            WindowEvent::CloseRequested
+            WindowEvent::CloseRequested => elwt.exit(),
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state: ElementState::Pressed,
+                ..
+            } if !*captured => {
+                if let Err(err) = window
+                    .set_cursor_grab(CursorGrabMode::Locked)
+                    .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+                {
+                    tracing::warn!("Could not capture the cursor: {err}");
+                    return;
+                }
+                window.set_cursor_visible(false);
+                *captured = true;
+            }
+            WindowEvent::Focused(false)
             | WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
                         logical_key: Key::Named(NamedKey::Escape),
+                        state: ElementState::Pressed,
+                        repeat: false,
                         ..
                     },
                 ..
             } => {
-                elwt.exit();
+                if *captured {
+                    if let Err(err) = window.set_cursor_grab(CursorGrabMode::None) {
+                        tracing::warn!("Could not release the cursor: {err}");
+                    }
+                    window.set_cursor_visible(true);
+                    *captured = false;
+                } else if matches!(event, WindowEvent::KeyboardInput { .. }) {
+                    elwt.exit();
+                }
             }
             WindowEvent::KeyboardInput {
                 event:
@@ -114,20 +142,13 @@ fn main() {
                     _ => {}
                 }
             }
-            WindowEvent::Focused(focused) => {
-                window.set_cursor_visible(!focused);
-                window
-                    .set_cursor_grab(if focused {
-                        CursorGrabMode::Locked
-                    } else {
-                        CursorGrabMode::None
-                    })
-                    .unwrap();
-            }
             _ => {}
         }
     })
-    .with_device_event_handler(|_window, surface, event, _elwt| {
+    .with_device_event_handler(|(_, captured), surface, event, _elwt| {
+        if !*captured {
+            return;
+        }
         if let DeviceEvent::MouseMotion { delta } = event {
             let Some((_, game)) = surface else {
                 tracing::error!("CursorMoved fired before Resumed or after Suspended");
