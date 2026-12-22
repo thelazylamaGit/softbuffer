@@ -71,15 +71,18 @@ impl Game {
             dist_to_focus,
         );
 
-        let mut pixels = vec![Pixel::default(); width as usize * height as usize];
+        // Include partial blocks along the right and bottom edges.
+        let stride = width.ceil() as usize;
+        let rows = height.ceil() as usize;
+        let mut pixels = vec![Pixel::default(); stride * rows];
 
         let each_pixel = |rng: &mut SmallRng, i, pixel: &mut Pixel| {
-            let y = i % (width as usize);
-            let x = i / (width as usize);
+            let y = i % stride;
+            let x = i / stride;
             let mut pixel_color = Color::default();
             for _ in 0..SAMPLES_PER_PIXEL {
-                let s = (y as f32 + rng.random::<f32>()) / (width - 1.0);
-                let t = 1.0 - (x as f32 + rng.random::<f32>()) / (height - 1.0);
+                let s = (y as f32 + rng.random::<f32>()) / (width - 1.0).max(1.0);
+                let t = 1.0 - (x as f32 + rng.random::<f32>()) / (height - 1.0).max(1.0);
                 let r = cam.get_ray(s, t, rng);
                 pixel_color += r.trace(&self.world, MAX_DEPTH, rng);
             }
@@ -106,13 +109,10 @@ impl Game {
         }
 
         // Upscale by `scale_factor`.
-        let width = (buffer.width().get() as f32 / scale_factor) as usize;
         buffer.pixels_iter().for_each(|(x, y, pixel)| {
             let x = (x as f32 / scale_factor) as usize;
             let y = (y as f32 / scale_factor) as usize;
-            if let Some(x) = pixels.get(y * width + x) {
-                *pixel = *x;
-            }
+            *pixel = pixels[y * stride + x];
         });
     }
 
