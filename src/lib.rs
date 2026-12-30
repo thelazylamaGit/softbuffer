@@ -351,6 +351,11 @@ impl Buffer<'_> {
     ///
     /// If the caller wishes to synchronize other surface/window changes, such requests must be sent to the
     /// Wayland compositor before calling this function.
+    ///
+    /// ## macOS / iOS
+    ///
+    /// This doesn't block until the display is ready for another frame. Pace your rendering to the
+    /// display's refresh rate yourself, as any extra frames are never shown.
     #[inline]
     pub fn present(self) -> Result<(), SoftBufferError> {
         // Damage the entire buffer.

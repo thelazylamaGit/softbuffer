@@ -27,6 +27,7 @@ use std::num::NonZeroU32;
 use std::ops::Deref;
 use std::ptr;
 use std::slice;
+use std::time::{Duration, Instant};
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -406,9 +407,12 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
 /// `CALayer.contents`; the one the compositor may still be drawing from; and the back buffer.
 const KEPT_BUFFERS: usize = 3;
 
-/// How many presents a buffer beyond [`KEPT_BUFFERS`] goes unused before it is let go of: about a
-/// second at 60 Hz, so one the compositor needs now and then isn't made again each time.
-const UNUSED_PRESENTS: u8 = 60;
+/// How long a buffer beyond [`KEPT_BUFFERS`] goes unused before it is let go of, so one the
+/// compositor needs now and then isn't made again each time.
+///
+/// This is a time rather than a number of presents, as presenting doesn't block: rendering without
+/// pacing gets through thousands of presents a second, and would free and remake buffers constantly.
+const UNUSED_DURATION: Duration = Duration::from_secs(1);
 
 /// The most buffers made while the compositor holds the rest.
 ///
@@ -454,7 +458,7 @@ impl<D, W> CGImpl<D, W> {
                 self.buffers.push(buffer);
                 // This should have no effect on latency, but it will affect the `buffer.age()`
                 // that users see, so we should try to avoid it.
-                tracing::warn!("had to allocate extra buffer in `next_buffer`, you might be rendering faster than the display rate?");
+                tracing::debug!("had to allocate extra buffer in `next_buffer`, you might be rendering faster than the display rate?");
                 return;
             }
             None => {
@@ -472,18 +476,18 @@ impl<D, W> CGImpl<D, W> {
         self.buffers.push(buffer);
     }
 
-    /// Lets go of buffers beyond [`KEPT_BUFFERS`] once they have gone [`UNUSED_PRESENTS`] unused
-    /// and the compositor no longer holds them. The front and back buffers are kept.
+    /// Lets go of buffers beyond [`KEPT_BUFFERS`] once they have gone unused for
+    /// [`UNUSED_DURATION`] and the compositor no longer holds them. The front and back buffers are
+    /// kept.
     fn trim_buffers(&mut self) {
         while self.buffers.len() > KEPT_BUFFERS {
             let back = self.buffers.len() - 1;
             let stalest = (1..back)
                 .filter(|&index| {
                     let buffer = &self.buffers[index];
-                    // An age of zero, never presented, counts as the oldest.
-                    buffer.age.wrapping_sub(1) >= UNUSED_PRESENTS && !buffer.surface.is_in_use()
+                    buffer.last_used.elapsed() >= UNUSED_DURATION && !buffer.surface.is_in_use()
                 })
-                .max_by_key(|&index| self.buffers[index].age.wrapping_sub(1));
+                .min_by_key(|&index| self.buffers[index].last_used);
             let Some(index) = stalest else {
                 break;
             };
@@ -552,6 +556,7 @@ impl BufferInterface for BufferImpl<'_> {
 
         let (front, rest) = buffers.split_first_mut().unwrap();
         front.age = 1; // This buffer (previously the back buffer) was just rendered into.
+        front.last_used = Instant::now();
 
         // Bump the age of the other buffers, which stops at `u8::MAX` (too old to be told apart).
         for buffer in rest {
@@ -596,6 +601,8 @@ impl BufferInterface for BufferImpl<'_> {
 struct Buffer {
     surface: CFRetained<IOSurfaceRef>,
     age: u8,
+    /// When this was last presented, or made if it hasn't been.
+    last_used: Instant,
 }
 
 // SAFETY: `IOSurface` is marked `NS_SWIFT_SENDABLE`, and we only mutate it when we know it's not referenced by anything else,
@@ -607,7 +614,11 @@ unsafe impl Sync for Buffer {}
 impl Buffer {
     fn new(properties: &CFMutableDictionary<CFString, CFType>) -> Self {
         let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }.unwrap();
-        Self { surface, age: 0 }
+        Self {
+            surface,
+            age: 0,
+            last_used: Instant::now(),
+        }
     }
 
     /// Get properties used when creating the buffer.
